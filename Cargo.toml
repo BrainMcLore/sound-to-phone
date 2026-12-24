@@ -1,6 +1,6 @@
 [package]
 name = "sound-to-phone"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 authors = ["Volodymyr Alieksieiev (BrainMcLore)"]
 description = "Listen to your Windows PC on a phone over Wi-Fi, USB or Bluetooth"
@@ -12,6 +12,7 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 getrandom = "0.3"
 ipconfig = { version = "0.3", default-features = false }
 qrcodegen = "1.8"
+sha2 = "0.10"
 tray-icon = { version = "0.25", default-features = false }
 tungstenite = "0.30"
 windows-core = "0.61"
@@ -25,6 +26,7 @@ features = [
     "Win32_Media",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",

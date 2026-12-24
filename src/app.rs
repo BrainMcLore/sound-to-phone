@@ -2,9 +2,10 @@ use crate::i18n::{self as tr, Lang, Text};
 use crate::net::{self, Kind, Link};
 use crate::server::{self, Server};
 use crate::settings::Settings;
-use crate::{audio, firewall, widgets::*, window};
+use crate::{audio, firewall, update, widgets::*, window};
 use eframe::egui::*;
 use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tray_icon::{MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -28,6 +29,9 @@ pub struct App {
     next_tick: Instant,
     next_scan: Instant,
     tray: Option<TrayIcon>,
+    update: Option<Arc<Mutex<Option<String>>>>,
+    /// The window is taller to show the update row.
+    grown: bool,
 }
 
 impl App {
@@ -43,6 +47,8 @@ impl App {
             settings.set("key", &key);
             key
         });
+        // "updates=off" in settings.txt turns them off
+        let updates = settings.get("updates") != Some("off");
         let mut app = Self {
             lang,
             settings,
@@ -58,6 +64,11 @@ impl App {
             next_tick: Instant::now(),
             next_scan: Instant::now(),
             tray: tray(&cc.egui_ctx),
+            update: updates.then(|| {
+                let ctx = cc.egui_ctx.clone();
+                update::start("Sound-To-Phone.exe", move || ctx.request_repaint())
+            }),
+            grown: false,
         };
         app.scan();
         if let Some(first) = app.links.first() {
@@ -68,6 +79,11 @@ impl App {
 
     fn t(&self, text: Text) -> &'static str {
         text[self.lang as usize]
+    }
+
+    /// The version that starts after a restart.
+    fn new_version(&self) -> Option<String> {
+        self.update.as_ref()?.lock().unwrap().clone()
     }
 
     fn scan(&mut self) {
@@ -201,6 +217,11 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.tick(ctx);
+        let new = self.new_version();
+        if new.is_some() && !self.grown {
+            self.grown = true;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(SIZE + vec2(0.0, 40.0)));
+        }
         CentralPanel::default().frame(Frame::new().fill(BODY)).show(ctx, |ui| {
             let full = ui.max_rect();
             let area = |top: f32, bottom: f32| {
@@ -233,6 +254,18 @@ impl eframe::App for App {
                     }
                 });
             });
+            if let Some(version) = new {
+                rest.horizontal(|ui| {
+                    ui.set_height(32.0);
+                    let text = format!("{} {version}", self.t(tr::UPDATED));
+                    ui.label(RichText::new(text).font(font(15.0)).color(INK));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, self.t(tr::RESTART)).clicked() && update::restart(&[]) {
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    });
+                });
+            }
         });
     }
 

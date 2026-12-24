@@ -93,3 +93,5 @@ pub const BLOCKED: Text = ["Не открывается?", "Page won’t open?",
 pub const ALLOW: Text = ["Разрешить в брандмауэре", "Allow in the firewall", "Дозволити в брандмауері"];
 pub const TO_TRAY: Text = ["Свернуть к часам", "Minimize to tray", "Згорнути до годинника"];
 pub const CLOSE: Text = ["Закрыть", "Close", "Закрити"];
+pub const UPDATED: Text = ["Новая версия", "New version", "Нова версія"];
+pub const RESTART: Text = ["Перезапустить", "Restart", "Перезапустити"];

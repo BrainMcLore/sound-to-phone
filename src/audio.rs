@@ -128,7 +128,7 @@ fn capture(sink: &mut impl FnMut(&[f32]), healthy: &mut impl FnMut()) -> Result<
                     return client.Stop();
                 }
             }
-            std::thread::sleep(Duration::from_millis(3));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }

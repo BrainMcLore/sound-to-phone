@@ -9,6 +9,7 @@ mod i18n;
 mod net;
 mod server;
 mod settings;
+mod update;
 mod widgets;
 mod window;
 
@@ -23,6 +24,7 @@ fn main() -> eframe::Result {
     if args.iter().any(|a| a == firewall::FLAG) {
         std::process::exit(firewall::apply());
     }
+    update::wait_for_old(&args);
     if !window::is_first_instance() {
         window::show();
         return Ok(());

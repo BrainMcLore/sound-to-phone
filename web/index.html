@@ -72,7 +72,7 @@ const TEXT = {
 const lang = (navigator.languages || [navigator.language]).map(l => l.slice(0, 2)).find(l => TEXT[l]) || 'en';
 const T = TEXT[lang];
 const $ = id => document.getElementById(id);
-const RATE = 48000, SIZE = 1 << 17, MASK = SIZE - 1, ms = n => n * RATE / 1000;
+const RATE = 48000;
 const key = location.hash.slice(1);
 
 // Decoding: the format is described in src/codec.rs
@@ -92,76 +92,99 @@ function step(c, code) {
   return c.v / 32768;
 }
 
-// The page is plain http, where AudioWorklet is not available, so a ScriptProcessor plays from this ring.
-const left = new Float32Array(SIZE), right = new Float32Array(SIZE);
-let written = 0, read = 0, target = ms(70), smooth = 0, filling = true, starved = false, idle = true;
-let lastL = 0, lastR = 0, gain = 0, peak = 0;
+// The page is plain http, where AudioWorklet is not available. So every packet becomes a short buffer that starts exactly
+// where the previous one ends. `lead` is how much sound is still scheduled when the next packet arrives: its minimum is
+// the real reserve, and everything above `margin` is needless delay.
+const WINDOW = 150, TAIL = 240; // packets between corrections, frames of fade when a packet is late
+const player = { next: 0, last: null, margin: 0.012, rate: 1, least: Infinity, count: 0, lead: 0, idle: true, phase: 0, l: 0, r: 0, skip: 0 };
+let peak = 0;
 
-function resetRing() {
-  written = read = 0; filling = idle = true; starved = false; gain = 0;
+function resetPlayer() {
+  Object.assign(player, { next: 0, last: null, margin: 0.012, rate: 1, least: Infinity, count: 0, lead: 0, idle: true, phase: 0, l: 0, r: 0, skip: 0 });
+}
+
+// Once in 1.5 seconds, brings the reserve back to `margin`.
+function correct(compact) {
+  const spare = player.least - player.margin;
+  // Up to 0.5% faster or slower, which also covers the difference between the clocks of the PC and the phone
+  player.rate = 1 + (Math.abs(spare) < 0.002 ? 0 : Math.max(-0.005, Math.min(0.005, spare / 3)));
+  player.margin = Math.max(compact ? 0.03 : 0.008, player.margin - 0.0002);
+  player.least = Infinity; player.count = 0;
+  if (spare > 0.03) player.skip = Math.floor(spare / 0.01); // far behind after a pause in the network
+}
+
+function play(L, R, compact) {
+  const now = context.currentTime, out = context.sampleRate;
+  let lead = player.next - now, fresh = false;
+  if (lead < 0.001) {
+    // The sound ran out. If the PC was not silent, the network was late: keep more in reserve.
+    if (!player.idle) player.margin = Math.min(0.15, player.margin + 0.006);
+    lead = player.margin + (compact ? 0.06 : 0.012);
+    player.next = Math.ceil((now + lead) * out) / out;
+    player.last = null; player.rate = 1; player.least = Infinity; player.phase = 0;
+    player.count = WINDOW - 30; // packets that were stuck arrive together, so look again soon
+    fresh = true;
+  }
+  player.idle = false;
+  player.lead += (lead - player.lead) * 0.05;
+  player.least = Math.min(player.least, lead);
+  if (player.skip) {
+    if (--player.skip) return;
+    fresh = true; player.last = null; player.least = Infinity; player.count = 0; // the old sound fades under the new
+  } else if (++player.count >= WINDOW) correct(compact);
+
+  // Linear interpolation that continues from the last samples of the previous packet
+  const step = RATE / out * player.rate, n = Math.max(1, Math.ceil((L.length - player.phase) / step));
+  const buffer = context.createBuffer(2, n + TAIL, out), a = buffer.getChannelData(0), b = buffer.getChannelData(1);
+  let at = player.phase, x = 0, y = 0;
+  for (let i = 0; i < n; i++, at += step) {
+    const k = Math.floor(at), f = at - k, l = k ? L[k - 1] : player.l, r = k ? R[k - 1] : player.r;
+    const g = fresh ? i / n : 1;
+    a[i] = x = (l + (L[k] - l) * f) * g;
+    b[i] = y = (r + (R[k] - r) * f) * g;
+    peak = Math.max(peak, Math.abs(x), Math.abs(y));
+  }
+  for (let i = 0; i < TAIL; i++) { a[n + i] = x * (1 - i / TAIL); b[n + i] = y * (1 - i / TAIL); }
+  player.phase = at - L.length;
+  player.l = L[L.length - 1]; player.r = R[R.length - 1];
+
+  if (player.last) player.last.stop(player.next); // the fade is only heard when nothing follows
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  source.start(player.next);
+  player.last = source;
+  player.next += n / out;
 }
 
 function receive(buffer) {
   const v = new DataView(buffer), type = v.getUint8(0);
-  if (type === 2) { idle = true; starved = false; return; }
-  // The sound continued after a gap, so the network was late: keep more in reserve.
-  if (starved) { target = Math.min(ms(500), target + ms(25)); starved = false; }
-  idle = false;
+  if (type === 2) { player.idle = true; return; }
+  let L, R;
   if (type === 0) {
-    const s = new Int16Array(buffer, 2);
-    for (let i = 0; i < s.length; i += 2, written++) {
-      left[written & MASK] = s[i] / 32768;
-      right[written & MASK] = s[i + 1] / 32768;
-    }
-  } else if (type === 1) {
-    target = Math.max(target, ms(150)); // Bluetooth
+    const s = new Int16Array(buffer, 2), n = s.length / 2;
+    L = new Float32Array(n); R = new Float32Array(n);
+    for (let i = 0; i < n; i++) { L[i] = s[2 * i] / 32768; R[i] = s[2 * i + 1] / 32768; }
+  } else {
     const a = { v: v.getInt16(2, true), i: v.getInt16(4, true) }, b = { v: v.getInt16(6, true), i: v.getInt16(8, true) };
-    for (let i = 10; i < v.byteLength; i++, written++) {
-      const x = v.getUint8(i);
-      left[written & MASK] = step(a, x & 15);
-      right[written & MASK] = step(b, x >> 4);
-    }
+    const n = v.byteLength - 10;
+    L = new Float32Array(n); R = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const x = v.getUint8(i + 10); L[i] = step(a, x & 15); R[i] = step(b, x >> 4); }
   }
+  if (context.state === 'running') play(L, R, type === 1);
 }
 
-function process(event) {
-  const L = event.outputBuffer.getChannelData(0), R = event.outputBuffer.getChannelData(1);
-  const ratio = RATE / event.outputBuffer.sampleRate;
-  let level = written - read;
-  if (filling && level >= target) { filling = false; read = written - target; smooth = level = target; }
-  if (level > target + ms(250)) { read = written - target; smooth = level = target; gain = 0; }
-  // The clocks of the PC and the phone differ slightly: play up to 0.5% faster or slower to keep the reserve.
-  smooth += (level - smooth) * 0.05;
-  const rate = ratio * (1 + Math.max(-0.005, Math.min(0.005, (smooth - target) / target * 0.01)));
-  let loudest = 0;
-  for (let i = 0; i < L.length; i++) {
-    if (!filling && read + 1 >= written) { filling = true; starved = !idle; gain = 0; }
-    if (filling) {
-      lastL *= 0.98; lastR *= 0.98;
-    } else {
-      const n = Math.floor(read), f = read - n, p = n & MASK, q = (n + 1) & MASK;
-      gain = Math.min(1, gain + 0.005);
-      lastL = (left[p] + (left[q] - left[p]) * f) * gain;
-      lastR = (right[p] + (right[q] - right[p]) * f) * gain;
-      read += rate;
-    }
-    L[i] = lastL; R[i] = lastR;
-    loudest = Math.max(loudest, Math.abs(lastL), Math.abs(lastR));
-  }
-  peak = Math.max(peak, loudest);
-}
-
-let context, processor, socket, on = false, attempts = 0, retry;
+let context, socket, on = false, attempts = 0, retry;
 
 function connect() {
-  resetRing();
+  resetPlayer();
   const s = socket = new WebSocket(`ws://${location.host}/sound?k=${encodeURIComponent(key)}`);
   s.binaryType = 'arraybuffer';
   s.onopen = () => { attempts = 0; show(); };
   s.onmessage = e => { if (s === socket) receive(e.data); };
   s.onclose = () => {
     if (s !== socket || !on) return;
-    attempts++; resetRing(); show();
+    attempts++; resetPlayer(); show();
     retry = setTimeout(connect, 1000);
   };
 }
@@ -172,11 +195,8 @@ function start() {
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
   if (!context) {
     const Context = window.AudioContext || window.webkitAudioContext;
-    context = new Context({ sampleRate: RATE, latencyHint: 'interactive' });
-    processor = context.createScriptProcessor(1024, 0, 2);
-    processor.onaudioprocess = process;
+    context = new Context({ sampleRate: RATE, latencyHint: 0 });
   }
-  processor.connect(context.destination);
   context.resume();
   connect(); show();
 }
@@ -185,7 +205,7 @@ function stop() {
   on = false; clearTimeout(retry);
   const s = socket; socket = null;
   if (s) s.close();
-  processor.disconnect(); context.suspend(); peak = 0; show();
+  context.suspend(); peak = 0; show();
 }
 
 // A call or another app can pause the sound
@@ -202,11 +222,11 @@ function show() {
   if (!key) [state, detail] = [T.noKey, T.rescan];
   else if (!on) [state, detail] = [T.ready, T.hint];
   else if (!open) [state, detail] = attempts ? [T.lost, attempts > 4 ? T.rescan : T.check] : [T.connecting, ''];
-  else if (filling && idle) state = T.quiet;
+  else if (player.idle) state = T.quiet;
   else {
-    const device = (context.baseLatency || 0) + (context.outputLatency || 0) + 1024 / context.sampleRate;
+    const device = Math.max(context.outputLatency || 0, context.baseLatency || 0);
     state = T.playing;
-    detail = T.delay(Math.round((target / RATE + device) * 100) * 10);
+    detail = T.delay(Math.round((player.lead + device + 0.015) * 100) * 10);
   }
   put('state', state); put('detail', detail);
 }

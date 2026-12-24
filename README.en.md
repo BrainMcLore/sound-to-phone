@@ -25,9 +25,10 @@ If the page does not open, press "Allow in the firewall". The rule only lets in 
 
 ## Good to know
 
-- On the test PC the page estimated a delay of about 130 ms, or 210 ms in the compressed mode used for Bluetooth. That is fine for music and noticeable in games.
-- Version 1.0.0 was tested in a browser on the same PC. It has not been tested on real phones, over USB or over Bluetooth yet.
+- On the test PC the page estimated a delay of about 70 ms. On a phone over Wi-Fi the number will differ: the page adapts its reserve to the network. Over Bluetooth the delay is longer.
+- The program was tested in a browser on the same PC. It has not been tested on real phones, over USB or over Bluetooth yet.
 - Over USB and Bluetooth the sound uses the network shared by the phone, so the PC may start using mobile data.
+- The program updates itself: it checks GitHub at start and every six hours, compares the SHA-256 and installs the new version, which runs after a restart. To turn this off, close the program and add the line `updates=off` to `%LOCALAPPDATA%\SoundToPhone\settings.txt`.
 - The address contains a random key, and the server sends no sound without it. The connection is not encrypted, so do not use the program on networks you do not trust.
 
 ## Building
