@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#d3e2da">
+<title>Sound to Phone</title>
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<style>
+  :root { --body: #d3e2da; --line: #a9bfb3; --ink: #14271f; --muted: #466055; --signal: #c4361e; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--body); color: var(--ink);
+    font: 400 16px/1.45 "DIN Alternate", Bahnschrift, Roboto, system-ui, sans-serif;
+    -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%;
+  }
+  main {
+    min-height: 100%; max-width: 440px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px;
+    padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  }
+  h1 { font-size: 24px; font-weight: 500; line-height: 1.2; }
+  canvas { display: block; width: 100%; flex: 1 1 0; min-height: 160px; }
+  #state { font-size: 20px; line-height: 1.3; }
+  #detail { color: var(--muted); min-height: 48px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  button {
+    width: 100%; height: 64px; border: 0; border-radius: 12px; font: inherit; font-size: 20px;
+    background: var(--ink); color: var(--body); cursor: pointer; touch-action: manipulation;
+  }
+  button:active { background: #29453a; }
+  button.on { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
+  button:focus-visible { outline: 3px solid var(--signal); outline-offset: 3px; }
+  @media (orientation: landscape) and (max-height: 520px) {
+    main { max-width: none; display: grid; grid-template: auto 1fr auto / 1fr 1fr; gap: 16px 32px; height: 100%; }
+    canvas { grid-area: 1 / 1 / 4 / 2; height: 100%; min-height: 0; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <canvas id="grille" aria-hidden="true"></canvas>
+  <div role="status">
+    <p id="state"></p>
+    <p id="detail"></p>
+  </div>
+  <button id="play" type="button"></button>
+</main>
+<script>
+'use strict';
+const TEXT = {
+  en: {
+    title: 'Sound from the PC', play: 'Listen', stop: 'Stop', ready: 'Ready', connecting: 'Connecting to the PC',
+    playing: 'Playing', quiet: 'The PC is silent', lost: 'No connection, trying again', noKey: 'The address is incomplete',
+    hint: 'Wear headphones or turn the phone up', rescan: 'Scan the code in the PC program again',
+    check: 'Check that the program on the PC is open', delay: ms => `About ${ms} ms behind the PC`,
+  },
+  ru: {
+    title: 'Звук с компьютера', play: 'Слушать', stop: 'Остановить', ready: 'Готово', connecting: 'Подключаюсь к компьютеру',
+    playing: 'Играет', quiet: 'На компьютере тихо', lost: 'Связь пропала, подключаюсь снова', noKey: 'Адрес неполный',
+    hint: 'Надень наушники или прибавь громкость телефона', rescan: 'Отсканируй код в программе на компьютере ещё раз',
+    check: 'Проверь, что программа на компьютере открыта', delay: ms => `Отстаёт от компьютера примерно на ${ms} мс`,
+  },
+  uk: {
+    title: 'Звук з комп’ютера', play: 'Слухати', stop: 'Зупинити', ready: 'Готово', connecting: 'Підключаюся до комп’ютера',
+    playing: 'Грає', quiet: 'На комп’ютері тихо', lost: 'Зв’язок зник, підключаюся знову', noKey: 'Адреса неповна',
+    hint: 'Одягни навушники або додай гучність телефона', rescan: 'Відскануй код у програмі на комп’ютері ще раз',
+    check: 'Перевір, що програма на комп’ютері відкрита', delay: ms => `Відстає від комп’ютера приблизно на ${ms} мс`,
+  },
+};
+const lang = (navigator.languages || [navigator.language]).map(l => l.slice(0, 2)).find(l => TEXT[l]) || 'en';
+const T = TEXT[lang];
+const $ = id => document.getElementById(id);
+const RATE = 48000, SIZE = 1 << 17, MASK = SIZE - 1, ms = n => n * RATE / 1000;
+const key = location.hash.slice(1);
+
+// Decoding: the format is described in src/codec.rs
+const INDEX = [-1, -1, -1, -1, 2, 4, 6, 8];
+const STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,
+  209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,
+  3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,
+  24623,27086,29794,32767];
+function step(c, code) {
+  const s = STEP[c.i];
+  let d = s >> 3;
+  if (code & 4) d += s;
+  if (code & 2) d += s >> 1;
+  if (code & 1) d += s >> 2;
+  c.v = Math.max(-32768, Math.min(32767, code & 8 ? c.v - d : c.v + d));
+  c.i = Math.max(0, Math.min(88, c.i + INDEX[code & 7]));
+  return c.v / 32768;
+}
+
+// The page is plain http, where AudioWorklet is not available, so a ScriptProcessor plays from this ring.
+const left = new Float32Array(SIZE), right = new Float32Array(SIZE);
+let written = 0, read = 0, target = ms(70), smooth = 0, filling = true, starved = false, idle = true;
+let lastL = 0, lastR = 0, gain = 0, peak = 0;
+
+function resetRing() {
+  written = read = 0; filling = idle = true; starved = false; gain = 0;
+}
+
+function receive(buffer) {
+  const v = new DataView(buffer), type = v.getUint8(0);
+  if (type === 2) { idle = true; starved = false; return; }
+  // The sound continued after a gap, so the network was late: keep more in reserve.
+  if (starved) { target = Math.min(ms(500), target + ms(25)); starved = false; }
+  idle = false;
+  if (type === 0) {
+    const s = new Int16Array(buffer, 2);
+    for (let i = 0; i < s.length; i += 2, written++) {
+      left[written & MASK] = s[i] / 32768;
+      right[written & MASK] = s[i + 1] / 32768;
+    }
+  } else if (type === 1) {
+    target = Math.max(target, ms(150)); // Bluetooth
+    const a = { v: v.getInt16(2, true), i: v.getInt16(4, true) }, b = { v: v.getInt16(6, true), i: v.getInt16(8, true) };
+    for (let i = 10; i < v.byteLength; i++, written++) {
+      const x = v.getUint8(i);
+      left[written & MASK] = step(a, x & 15);
+      right[written & MASK] = step(b, x >> 4);
+    }
+  }
+}
+
+function process(event) {
+  const L = event.outputBuffer.getChannelData(0), R = event.outputBuffer.getChannelData(1);
+  const ratio = RATE / event.outputBuffer.sampleRate;
+  let level = written - read;
+  if (filling && level >= target) { filling = false; read = written - target; smooth = level = target; }
+  if (level > target + ms(250)) { read = written - target; smooth = level = target; gain = 0; }
+  // The clocks of the PC and the phone differ slightly: play up to 0.5% faster or slower to keep the reserve.
+  smooth += (level - smooth) * 0.05;
+  const rate = ratio * (1 + Math.max(-0.005, Math.min(0.005, (smooth - target) / target * 0.01)));
+  let loudest = 0;
+  for (let i = 0; i < L.length; i++) {
+    if (!filling && read + 1 >= written) { filling = true; starved = !idle; gain = 0; }
+    if (filling) {
+      lastL *= 0.98; lastR *= 0.98;
+    } else {
+      const n = Math.floor(read), f = read - n, p = n & MASK, q = (n + 1) & MASK;
+      gain = Math.min(1, gain + 0.005);
+      lastL = (left[p] + (left[q] - left[p]) * f) * gain;
+      lastR = (right[p] + (right[q] - right[p]) * f) * gain;
+      read += rate;
+    }
+    L[i] = lastL; R[i] = lastR;
+    loudest = Math.max(loudest, Math.abs(lastL), Math.abs(lastR));
+  }
+  peak = Math.max(peak, loudest);
+}
+
+let context, processor, socket, on = false, attempts = 0, retry;
+
+function connect() {
+  resetRing();
+  const s = socket = new WebSocket(`ws://${location.host}/sound?k=${encodeURIComponent(key)}`);
+  s.binaryType = 'arraybuffer';
+  s.onopen = () => { attempts = 0; show(); };
+  s.onmessage = e => { if (s === socket) receive(e.data); };
+  s.onclose = () => {
+    if (s !== socket || !on) return;
+    attempts++; resetRing(); show();
+    retry = setTimeout(connect, 1000);
+  };
+}
+
+function start() {
+  on = true; attempts = 0;
+  // iPhone: play even when the mute switch is on
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  if (!context) {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    context = new Context({ sampleRate: RATE, latencyHint: 'interactive' });
+    processor = context.createScriptProcessor(1024, 0, 2);
+    processor.onaudioprocess = process;
+  }
+  processor.connect(context.destination);
+  context.resume();
+  connect(); show();
+}
+
+function stop() {
+  on = false; clearTimeout(retry);
+  const s = socket; socket = null;
+  if (s) s.close();
+  processor.disconnect(); context.suspend(); peak = 0; show();
+}
+
+// A call or another app can pause the sound
+document.addEventListener('visibilitychange', () => { if (on && !document.hidden) context.resume(); });
+
+function put(id, text) { if ($(id).textContent !== text) $(id).textContent = text; }
+
+function show() {
+  $('play').className = on ? 'on' : '';
+  put('play', on ? T.stop : T.play);
+  $('play').hidden = !key;
+  const open = socket && socket.readyState === 1;
+  let state, detail = '';
+  if (!key) [state, detail] = [T.noKey, T.rescan];
+  else if (!on) [state, detail] = [T.ready, T.hint];
+  else if (!open) [state, detail] = attempts ? [T.lost, attempts > 4 ? T.rescan : T.check] : [T.connecting, ''];
+  else if (filling && idle) state = T.quiet;
+  else {
+    const device = (context.baseLatency || 0) + (context.outputLatency || 0) + 1024 / context.sampleRate;
+    state = T.playing;
+    detail = T.delay(Math.round((target / RATE + device) * 100) * 10);
+  }
+  put('state', state); put('detail', detail);
+}
+
+// Speaker grille: every ring of holes shows how loud it was a moment earlier than the ring inside it.
+const canvas = $('grille'), pen = canvas.getContext('2d'), still = matchMedia('(prefers-reduced-motion: reduce)');
+const history = new Float32Array(12);
+let ticks = 0;
+function draw() {
+  requestAnimationFrame(draw);
+  if (++ticks % 2) return;
+  history.copyWithin(1, 0);
+  history[0] = still.matches ? 0 : Math.sqrt(Math.min(1, peak));
+  peak *= 0.6;
+  const scale = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * scale) || canvas.height !== Math.round(h * scale)) {
+    canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
+  }
+  pen.setTransform(scale, 0, 0, scale, 0, 0);
+  pen.clearRect(0, 0, w, h);
+  const gap = Math.min(w, h) / 23;
+  pen.fillStyle = '#14271f';
+  for (let ring = 0; ring < 12; ring++) {
+    const holes = ring ? ring * 6 : 1, size = gap * (0.17 + 0.27 * history[ring]);
+    if (!ring && on) pen.fillStyle = '#c4361e';
+    for (let i = 0; i < holes; i++) {
+      const a = i / holes * 2 * Math.PI;
+      pen.beginPath();
+      pen.arc(w / 2 + Math.cos(a) * ring * gap * 0.96, h / 2 + Math.sin(a) * ring * gap * 0.96, ring ? size : gap * 0.36, 0, 7);
+      pen.fill();
+    }
+    pen.fillStyle = '#14271f';
+  }
+}
+
+document.documentElement.lang = lang;
+document.title = T.title;
+put('title', T.title);
+$('play').onclick = () => on ? stop() : start();
+addEventListener('hashchange', () => location.reload());
+setInterval(show, 500);
+show(); draw();
+</script>
+</body>
+</html>

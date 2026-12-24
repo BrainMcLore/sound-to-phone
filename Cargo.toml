@@ -1,0 +1,44 @@
+[package]
+name = "sound-to-phone"
+version = "1.0.0"
+edition = "2021"
+authors = ["Volodymyr Alieksieiev (BrainMcLore)"]
+description = "Listen to your Windows PC on a phone over Wi-Fi, USB or Bluetooth"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+getrandom = "0.3"
+ipconfig = { version = "0.3", default-features = false }
+qrcodegen = "1.8"
+tray-icon = { version = "0.25", default-features = false }
+tungstenite = "0.30"
+windows-core = "0.61"
+
+[dependencies.windows]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
